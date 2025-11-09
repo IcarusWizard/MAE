@@ -21,6 +21,8 @@ if __name__ == '__main__':
     parser.add_argument('--warmup_epoch', type=int, default=5)
     parser.add_argument('--pretrained_model_path', type=str, default=None)
     parser.add_argument('--output_model_path', type=str, default='vit-t-classifier-from_scratch.pt')
+    parser.add_argument('--log_path', type=str, default=os.path.join('logs', 'cifar10', 'cls'))
+    parser.add_argument('--dropout', type=float, default=0.1)
 
     args = parser.parse_args()
 
@@ -40,11 +42,11 @@ if __name__ == '__main__':
 
     if args.pretrained_model_path is not None:
         model = torch.load(args.pretrained_model_path, map_location='cpu')
-        writer = SummaryWriter(os.path.join('logs', 'cifar10', 'pretrain-cls'))
+        writer = SummaryWriter(os.path.join(args.log_path, 'pretrain-cls'))
     else:
         model = MAE_ViT()
-        writer = SummaryWriter(os.path.join('logs', 'cifar10', 'scratch-cls'))
-    model = ViT_Classifier(model.encoder, num_classes=10).to(device)
+        writer = SummaryWriter(os.path.join(args.log_path, 'scratch-cls'))
+    model = ViT_Classifier(model.encoder, num_classes=10, dropout=args.dropout).to(device)
 
     loss_fn = torch.nn.CrossEntropyLoss()
     acc_fn = lambda logit, label: torch.mean((logit.argmax(dim=-1) == label).float())
@@ -101,3 +103,7 @@ if __name__ == '__main__':
 
         writer.add_scalars('cls/loss', {'train' : avg_train_loss, 'val' : avg_val_loss}, global_step=e)
         writer.add_scalars('cls/acc', {'train' : avg_train_acc, 'val' : avg_val_acc}, global_step=e)
+        
+        if avg_train_loss == 0:
+            print(f'In epoch {e}, total training loss is 0, stop training')    
+            break

@@ -21,6 +21,8 @@ if __name__ == '__main__':
     parser.add_argument('--total_epoch', type=int, default=2000)
     parser.add_argument('--warmup_epoch', type=int, default=200)
     parser.add_argument('--model_path', type=str, default='vit-t-mae.pt')
+    parser.add_argument('--decoder_depth', type=int, default=4)
+    parser.add_argument('--log_path', type=str, default=os.path.join('logs', 'cifar10', 'mae-pretrain'))
 
     args = parser.parse_args()
 
@@ -31,14 +33,16 @@ if __name__ == '__main__':
 
     assert batch_size % load_batch_size == 0
     steps_per_update = batch_size // load_batch_size
+    # If GPU capacity is limited, it can be loaded in small batches + gradient accumulation, 
+    # which is equivalent to a large batch.
 
     train_dataset = torchvision.datasets.CIFAR10('data', train=True, download=True, transform=Compose([ToTensor(), Normalize(0.5, 0.5)]))
     val_dataset = torchvision.datasets.CIFAR10('data', train=False, download=True, transform=Compose([ToTensor(), Normalize(0.5, 0.5)]))
     dataloader = torch.utils.data.DataLoader(train_dataset, load_batch_size, shuffle=True, num_workers=4)
-    writer = SummaryWriter(os.path.join('logs', 'cifar10', 'mae-pretrain'))
+    writer = SummaryWriter(args.log_path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-    model = MAE_ViT(mask_ratio=args.mask_ratio).to(device)
+    model = MAE_ViT(mask_ratio=args.mask_ratio, decoder_layer=args.decoder_depth).to(device)
     optim = torch.optim.AdamW(model.parameters(), lr=args.base_learning_rate * args.batch_size / 256, betas=(0.9, 0.95), weight_decay=args.weight_decay)
     lr_func = lambda epoch: min((epoch + 1) / (args.warmup_epoch + 1e-8), 0.5 * (math.cos(epoch / args.total_epoch * math.pi) + 1))
     lr_scheduler = torch.optim.lr_scheduler.LambdaLR(optim, lr_lambda=lr_func, verbose=True)
@@ -52,10 +56,13 @@ if __name__ == '__main__':
             step_count += 1
             img = img.to(device)
             predicted_img, mask = model(img)
-            loss = torch.mean((predicted_img - img) ** 2 * mask) / args.mask_ratio
-            loss.backward()
+            if args.mask_ratio:
+                loss = torch.mean((predicted_img - img) ** 2 * mask) / args.mask_ratio
+            else:
+                loss = torch.mean((predicted_img - img) ** 2 * mask)
+            loss.backward() # backpropagation, but do not update weights
             if step_count % steps_per_update == 0:
-                optim.step()
+                optim.step() # update weights
                 optim.zero_grad()
             losses.append(loss.item())
         lr_scheduler.step()
@@ -76,3 +83,7 @@ if __name__ == '__main__':
         
         ''' save model '''
         torch.save(model, args.model_path)
+        
+        if avg_loss == 0:
+            print(f'In epoch {e}, total training loss is 0, stop training')    
+            break

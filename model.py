@@ -103,7 +103,9 @@ class MAE_Decoder(torch.nn.Module):
     def forward(self, features, backward_indexes):
         T = features.shape[0]
         backward_indexes = torch.cat([torch.zeros(1, backward_indexes.shape[1]).to(backward_indexes), backward_indexes + 1], dim=0)
+        # Insert mask_token back
         features = torch.cat([features, self.mask_token.expand(backward_indexes.shape[0] - features.shape[0], features.shape[1], -1)], dim=0)
+        # and put the patch back to its original position according to backward_indexes
         features = take_indexes(features, backward_indexes)
         features = features + self.pos_embedding
 
@@ -143,13 +145,14 @@ class MAE_ViT(torch.nn.Module):
         return predicted_img, mask
 
 class ViT_Classifier(torch.nn.Module):
-    def __init__(self, encoder : MAE_Encoder, num_classes=10) -> None:
+    def __init__(self, encoder : MAE_Encoder, num_classes=10, dropout=0.1) -> None:
         super().__init__()
         self.cls_token = encoder.cls_token
         self.pos_embedding = encoder.pos_embedding
         self.patchify = encoder.patchify
         self.transformer = encoder.transformer
         self.layer_norm = encoder.layer_norm
+        self.dropout = torch.nn.Dropout(dropout)   # <-- 新增 dropout
         self.head = torch.nn.Linear(self.pos_embedding.shape[-1], num_classes)
 
     def forward(self, img):
@@ -160,9 +163,35 @@ class ViT_Classifier(torch.nn.Module):
         patches = rearrange(patches, 't b c -> b t c')
         features = self.layer_norm(self.transformer(patches))
         features = rearrange(features, 'b t c -> t b c')
-        logits = self.head(features[0])
+        logits = self.head(self.dropout(features[0]))   # <-- add Dropout before linear head
         return logits
 
+class ViT_LinearProbe(torch.nn.Module):
+    def __init__(self, encoder : MAE_Encoder, num_classes=10) -> None:
+        super().__init__()
+        # Freeze encoder parameters
+        for param in encoder.parameters():
+            param.requires_grad = False
+
+        self.cls_token = encoder.cls_token
+        self.pos_embedding = encoder.pos_embedding
+        self.patchify = encoder.patchify
+        self.transformer = encoder.transformer
+        self.layer_norm = encoder.layer_norm
+        self.head = torch.nn.Linear(self.pos_embedding.shape[-1], num_classes)
+
+    def forward(self, img):
+        with torch.no_grad():  # encoder 前向傳遞不做梯度
+            patches = self.patchify(img)
+            patches = rearrange(patches, 'b c h w -> (h w) b c')
+            patches = patches + self.pos_embedding
+            patches = torch.cat([self.cls_token.expand(-1, patches.shape[1], -1), patches], dim=0)
+            patches = rearrange(patches, 't b c -> b t c')
+            features = self.layer_norm(self.transformer(patches))
+            features = rearrange(features, 'b t c -> t b c')
+        
+        logits = self.head(features[0]) # 只訓練這裡
+        return logits
 
 if __name__ == '__main__':
     shuffle = PatchShuffle(0.75)
